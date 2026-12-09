@@ -3,14 +3,15 @@ import {
   Plus,
   Search,
   Edit2,
-  Trash2,
   Check,
   X,
   Image as ImageIcon,
   AlertCircle,
   FolderPlus,
+  Power,
 } from 'lucide-react';
 import { supabase, formatRupiah } from '../lib/supabase';
+import { adminError } from '../lib/admin';
 import type { MenuItem, MenuCategory } from '../types';
 
 export const MenuPage: React.FC = () => {
@@ -18,7 +19,10 @@ export const MenuPage: React.FC = () => {
   const [categories, setCategories] = useState<MenuCategory[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [errorMessage, setErrorMessage] = useState('');
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
 
   // Modal states
   const [showItemModal, setShowItemModal] = useState(false);
@@ -41,16 +45,20 @@ export const MenuPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
 
   const loadData = async () => {
+    setErrorMessage('');
     try {
       const [catRes, menuRes] = await Promise.all([
         supabase.from('menu_category').select('*').order('display_order', { ascending: true }),
         supabase.from('menu_item').select('*').order('created_at', { ascending: false }),
       ]);
 
+      if (catRes.error) throw catRes.error;
+      if (menuRes.error) throw menuRes.error;
       if (catRes.data) setCategories(catRes.data as MenuCategory[]);
       if (menuRes.data) setMenuItems(menuRes.data as MenuItem[]);
     } catch (err) {
       console.error(err);
+      setErrorMessage(adminError(err, 'Gagal memuat daftar menu. Silakan coba lagi.'));
     } finally {
       setLoading(false);
     }
@@ -141,39 +149,47 @@ export const MenuPage: React.FC = () => {
     }
   };
 
-  const toggleAvailability = async (item: MenuItem) => {
-    const nextVal = !item.is_available;
-    // Optimistic UI update
-    setMenuItems((prev) =>
-      prev.map((m) => (m.id === item.id ? { ...m, is_available: nextVal } : m))
-    );
+  const updateMenuFlags = async (
+    item: MenuItem,
+    changes: Partial<Pick<MenuItem, 'is_available' | 'is_active'>>,
+    fallbackMessage: string
+  ) => {
+    setErrorMessage('');
+    setUpdatingId(item.id);
+    try {
+      const { data, error } = await supabase
+        .from('menu_item')
+        .update(changes)
+        .eq('id', item.id)
+        .select();
 
-    const { data, error } = await supabase
-      .from('menu_item')
-      .update({ is_available: nextVal })
-      .eq('id', item.id)
-      .select();
-
-    if (error || !data || data.length === 0) {
-      alert(
-        'Gagal update status stok ke Supabase (Terhalang RLS Policy).\n\n' +
-        'Solusi:\n' +
-        '1. Masukkan Supabase Service Role Key di menu Pengaturan, ATAU\n' +
-        '2. Jalankan file SQL: supabase/enable_admin_crud.sql di Supabase Dashboard.'
-      );
-      loadData();
+      if (error) throw error;
+      if (!data || data.length === 0) {
+        throw new Error('Perubahan menu belum tersimpan. Muat ulang halaman sebelum mencoba lagi.');
+      }
+      const updated = data[0] as MenuItem;
+      setMenuItems((prev) => prev.map((m) => (m.id === item.id ? updated : m)));
+    } catch (err) {
+      setErrorMessage(adminError(err, fallbackMessage));
+    } finally {
+      setUpdatingId(null);
     }
   };
 
-  const deleteItem = async (item: MenuItem) => {
-    if (!confirm(`Hapus menu "${item.name}"?`)) return;
+  const toggleAvailability = async (item: MenuItem) => {
+    await updateMenuFlags(
+      item,
+      { is_available: !item.is_available },
+      'Gagal memperbarui status stok menu.'
+    );
+  };
 
-    const { error } = await supabase.from('menu_item').delete().eq('id', item.id);
-    if (error) {
-      alert('Gagal menghapus: ' + error.message);
-    } else {
-      setMenuItems((prev) => prev.filter((m) => m.id !== item.id));
-    }
+  const toggleActive = async (item: MenuItem) => {
+    await updateMenuFlags(
+      item,
+      { is_active: !item.is_active },
+      'Gagal memperbarui status aktif menu.'
+    );
   };
 
   const handleAddCategory = async (e: React.FormEvent) => {
@@ -203,28 +219,71 @@ export const MenuPage: React.FC = () => {
 
   const categoryMap = new Map(categories.map((c) => [c.id, c.name]));
 
+  const activeCount = menuItems.filter((item) => item.is_active).length;
+  const inactiveCount = menuItems.length - activeCount;
+
   const filteredItems = menuItems.filter((item) => {
     const matchCat = selectedCategory === 'ALL' || item.category_id === selectedCategory;
+    const matchStatus =
+      statusFilter === 'ALL' ||
+      (statusFilter === 'ACTIVE' ? item.is_active : !item.is_active);
     const matchQuery =
       item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (item.description || '').toLowerCase().includes(searchQuery.toLowerCase());
-    return matchCat && matchQuery;
+    return matchCat && matchStatus && matchQuery;
   });
 
   return (
     <div className="p-8 max-w-7xl mx-auto space-y-6">
+      {errorMessage && (
+        <div role="alert" className="admin-error flex items-center justify-between gap-3">
+          <span>{errorMessage}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMessage('')}
+            className="text-red-700 hover:text-red-900 p-1 rounded"
+            aria-label="Tutup pesan kesalahan"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Top Toolbar */}
       <div className="flex flex-col md:flex-row gap-4 items-center justify-between">
-        {/* Search */}
-        <div className="relative w-full md:w-80">
-          <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Cari nama menu / deskripsi..."
-            className="w-full pl-9 pr-4 py-2 bg-white border border-stone-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
-          />
+        {/* Search & Status filter */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full md:w-auto">
+          <div className="relative w-full sm:w-72">
+            <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Cari nama menu / deskripsi..."
+              className="w-full pl-9 pr-4 py-2 bg-white border border-stone-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
+            />
+          </div>
+
+          <div className="inline-flex rounded-xl bg-white border border-stone-200 p-1" role="group" aria-label="Filter status menu">
+            {([
+              { id: 'ALL', label: `Semua (${menuItems.length})` },
+              { id: 'ACTIVE', label: `Aktif (${activeCount})` },
+              { id: 'INACTIVE', label: `Nonaktif (${inactiveCount})` },
+            ] as const).map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                onClick={() => setStatusFilter(option.id)}
+                className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  statusFilter === option.id
+                    ? 'bg-stone-900 text-white'
+                    : 'text-stone-600 hover:bg-stone-50'
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Action buttons */}
@@ -282,7 +341,9 @@ export const MenuPage: React.FC = () => {
           <AlertCircle className="w-12 h-12 text-stone-300 mx-auto mb-3" />
           <h4 className="text-base font-bold text-stone-800">Menu Tidak Ditemukan</h4>
           <p className="text-xs text-stone-400 max-w-sm mx-auto mt-1">
-            Gunakan tombol "Tambah Menu" untuk memasukkan item kopi atau makanan baru.
+            {menuItems.length === 0
+              ? 'Gunakan tombol "Tambah Menu" untuk memasukkan item kopi atau makanan baru.'
+              : 'Ubah filter kategori, status, atau kata kunci pencarian untuk melihat menu lainnya.'}
           </p>
         </div>
       ) : (
@@ -290,8 +351,12 @@ export const MenuPage: React.FC = () => {
           {filteredItems.map((item) => (
             <div
               key={item.id}
-              className={`bg-white rounded-2xl border transition-all flex flex-col justify-between overflow-hidden shadow-xs hover:shadow-md ${
-                !item.is_available ? 'border-amber-300 bg-amber-50/20' : 'border-stone-200'
+              className={`rounded-2xl border transition-all flex flex-col justify-between overflow-hidden shadow-xs hover:shadow-md ${
+                !item.is_active
+                  ? 'border-stone-300 bg-stone-50/80 opacity-85'
+                  : !item.is_available
+                    ? 'border-amber-300 bg-amber-50/20'
+                    : 'bg-white border-stone-200'
               }`}
             >
               {/* Photo & badges */}
@@ -300,7 +365,7 @@ export const MenuPage: React.FC = () => {
                   <img
                     src={item.photo_url}
                     alt={item.name}
-                    className="w-full h-full object-cover"
+                    className={`w-full h-full object-cover ${!item.is_active ? 'grayscale opacity-70' : ''}`}
                     onError={(e) => {
                       // Fallback image
                       (e.target as HTMLElement).style.display = 'none';
@@ -318,6 +383,11 @@ export const MenuPage: React.FC = () => {
                   <span className="px-2.5 py-1 bg-stone-900/80 backdrop-blur-xs text-white text-[11px] font-semibold rounded-lg">
                     {categoryMap.get(item.category_id) || item.category_id}
                   </span>
+                  {!item.is_active && (
+                    <span className="px-2.5 py-1 bg-stone-800 text-white text-[11px] font-bold rounded-lg shadow-sm">
+                      NONAKTIF
+                    </span>
+                  )}
                   {!item.is_available && (
                     <span className="px-2.5 py-1 bg-red-600 text-white text-[11px] font-bold rounded-lg shadow-sm">
                       STOK HABIS
@@ -347,8 +417,10 @@ export const MenuPage: React.FC = () => {
 
                   {/* Toggle availability switch */}
                   <button
+                    type="button"
+                    disabled={updatingId === item.id}
                     onClick={() => toggleAvailability(item)}
-                    className={`px-3 py-1 text-xs font-semibold rounded-full border transition-colors ${
+                    className={`px-3 py-1 text-xs font-semibold rounded-full border transition-colors disabled:opacity-50 ${
                       item.is_available
                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
                         : 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'
@@ -360,20 +432,30 @@ export const MenuPage: React.FC = () => {
               </div>
 
               {/* Action buttons */}
-              <div className="px-4 py-3 bg-stone-50 border-t border-stone-100 flex items-center justify-end gap-2">
+              <div className="px-4 py-3 bg-stone-50 border-t border-stone-100 flex items-center justify-between gap-2">
                 <button
+                  type="button"
+                  disabled={updatingId === item.id}
+                  onClick={() => toggleActive(item)}
+                  aria-label={item.is_active ? `Nonaktifkan ${item.name}` : `Aktifkan ${item.name}`}
+                  title={item.is_active ? 'Nonaktifkan menu dari aplikasi' : 'Aktifkan kembali menu di aplikasi'}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors disabled:opacity-50 ${
+                    item.is_active
+                      ? 'bg-white text-stone-700 border-stone-200 hover:bg-red-50 hover:text-red-700 hover:border-red-200'
+                      : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                  }`}
+                >
+                  <Power className="w-3.5 h-3.5" />
+                  <span>{updatingId === item.id ? 'Menyimpan...' : item.is_active ? 'Nonaktifkan' : 'Aktifkan'}</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => openEditItemModal(item)}
                   className="p-1.5 text-stone-600 hover:text-amber-700 hover:bg-stone-200 rounded-lg transition-colors"
                   title="Edit Menu"
                 >
                   <Edit2 className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={() => deleteItem(item)}
-                  className="p-1.5 text-stone-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                  title="Hapus Menu"
-                >
-                  <Trash2 className="w-4 h-4" />
                 </button>
               </div>
             </div>
@@ -503,7 +585,7 @@ export const MenuPage: React.FC = () => {
                     onChange={(e) => setFormIsActive(e.target.checked)}
                     className="w-4 h-4 text-amber-600 rounded border-stone-300 focus:ring-amber-500"
                   />
-                  <span>Tampilkan di Aplikasi</span>
+                  <span>Menu Aktif (Tampilkan di Aplikasi)</span>
                 </label>
               </div>
 

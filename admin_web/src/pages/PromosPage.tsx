@@ -3,7 +3,6 @@ import {
   Plus,
   Search,
   Edit2,
-  Trash2,
   Check,
   X,
   AlertCircle,
@@ -219,17 +218,6 @@ export const PromosPage: React.FC = () => {
       }
     } catch (err: any) {
       alert(err.message);
-    }
-  };
-
-  const handleDeletePromo = async (id: string, title: string) => {
-    if (!window.confirm(`Yakin ingin menghapus promo "${title}"?`)) return;
-    try {
-      const { error } = await supabase.from('promo').delete().eq('id', id);
-      if (error) throw error;
-      setPromos((prev) => prev.filter((p) => p.id !== id));
-    } catch (err: any) {
-      alert(`Gagal menghapus promo: ${err.message}`);
     }
   };
 
@@ -540,13 +528,6 @@ export const PromosPage: React.FC = () => {
                       title="Edit Promo"
                     >
                       <Edit2 className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => handleDeletePromo(promo.id, promo.title)}
-                      className="p-1.5 text-stone-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                      title="Hapus Promo"
-                    >
-                      <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
                 </div>

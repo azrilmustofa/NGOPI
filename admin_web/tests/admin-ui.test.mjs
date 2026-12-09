@@ -155,3 +155,110 @@ test('staff access changes require a confirmed server row and cannot disable the
   assert.ok(page.requests.at(-1).operations.some((row) => row[0] === 'single'));
   page.cleanup();
 });
+
+test('menu page allows deactivating, reactivating, and filtering inactive menus', async () => {
+  const categories = [{ id: 'CAT-01', name: 'Kopi', display_order: 1, is_active: true }];
+  const items = [
+    { id: 'MENU-1', category_id: 'CAT-01', name: 'Kopi Susu', description: 'Gula aren', photo_url: '', base_price_rp: 18000, is_available: true, is_active: true },
+    { id: 'MENU-2', category_id: 'CAT-01', name: 'Espresso', description: 'Single shot', photo_url: '', base_price_rp: 15000, is_available: true, is_active: true },
+  ];
+  const page = pageHarness('pages/MenuPage.tsx', (request) => {
+    if (request.table === 'menu_category') return { data: categories, error: null };
+    const update = request.operations.find((row) => row[0] === 'update');
+    if (update) {
+      const targetId = request.operations.find((row) => row[0] === 'eq' && row[1] === 'id')?.[2];
+      const existing = items.find((item) => item.id === targetId);
+      return { data: existing ? [{ ...existing, ...update[1] }] : [], error: null };
+    }
+    return { data: items, error: null };
+  });
+
+  let tree = await page.settle();
+  assert.equal(find(tree, (node) => node.props?.title === 'Hapus Menu'), null);
+  assert.ok(html(tree).includes('Semua (2)'));
+  assert.ok(html(tree).includes('Aktif (2)'));
+  assert.ok(html(tree).includes('Nonaktif (0)'));
+
+  const deactivateBtn = find(tree, (node) => node.props?.['aria-label'] === 'Nonaktifkan Kopi Susu');
+  assert.ok(deactivateBtn);
+  await deactivateBtn.props.onClick();
+  tree = page.render();
+
+  const updateOp = page.requests.at(-1).operations.find((row) => row[0] === 'update');
+  assert.equal(updateOp[1].is_active, false);
+  assert.ok(html(tree).includes('NONAKTIF'));
+  assert.ok(html(tree).includes('Aktif (1)'));
+  assert.ok(html(tree).includes('Nonaktif (1)'));
+
+  button(tree, 'Nonaktif (1)').props.onClick();
+  tree = page.render();
+  assert.ok(html(tree).includes('Kopi Susu'));
+  assert.ok(!html(tree).includes('Espresso'));
+
+  const reactivateBtn = find(tree, (node) => node.props?.['aria-label'] === 'Aktifkan Kopi Susu');
+  assert.ok(reactivateBtn);
+  await reactivateBtn.props.onClick();
+  tree = page.render();
+  assert.equal(page.requests.at(-1).operations.find((row) => row[0] === 'update')[1].is_active, true);
+  assert.ok(!html(tree).includes('Kopi Susu'));
+
+  button(tree, 'Aktif (2)').props.onClick();
+  tree = page.render();
+  assert.ok(html(tree).includes('Kopi Susu'));
+  assert.ok(html(tree).includes('Espresso'));
+  page.cleanup();
+});
+
+test('menu deactivation failure keeps item active and surfaces an error alert', async () => {
+  const categories = [{ id: 'CAT-01', name: 'Kopi', display_order: 1, is_active: true }];
+  const items = [
+    { id: 'MENU-1', category_id: 'CAT-01', name: 'Kopi Susu', description: 'Gula aren', photo_url: '', base_price_rp: 18000, is_available: true, is_active: true },
+  ];
+  const page = pageHarness('pages/MenuPage.tsx', (request) => {
+    if (request.table === 'menu_category') return { data: categories, error: null };
+    if (request.operations.some((row) => row[0] === 'update')) {
+      return { data: null, error: new Error('Akses ditolak') };
+    }
+    return { data: items, error: null };
+  });
+
+  let tree = await page.settle();
+  const deactivateBtn = find(tree, (node) => node.props?.['aria-label'] === 'Nonaktifkan Kopi Susu');
+  await deactivateBtn.props.onClick();
+  tree = page.render();
+
+  assert.ok(html(tree).includes('Akses ditolak'));
+  assert.ok(!html(tree).includes('NONAKTIF'));
+  assert.ok(find(tree, (node) => node.props?.['aria-label'] === 'Nonaktifkan Kopi Susu'));
+  page.cleanup();
+});
+
+test('promo page renders edit and active toggle without delete promo button', async () => {
+  const items = [
+    { id: 'MENU-1', category_id: 'CAT-01', name: 'Kopi Susu', description: 'Gula aren', photo_url: '', base_price_rp: 18000, is_available: true, is_active: true },
+  ];
+  const promos = [
+    {
+      id: 'PROMO-1',
+      menu_item_id: 'MENU-1',
+      title: 'Promo Pagi',
+      description: 'Diskon 20%',
+      discount_type: 'PERCENT',
+      discount_value: 20,
+      starts_at: '2026-12-01T00:00:00Z',
+      ends_at: '2026-12-31T23:59:00Z',
+      priority: 1,
+      is_active: true,
+    },
+  ];
+  const page = pageHarness('pages/PromosPage.tsx', (request) => {
+    if (request.table === 'menu_item') return { data: items, error: null };
+    return { data: promos, error: null };
+  });
+
+  const tree = await page.settle();
+  assert.ok(html(tree).includes('Promo Pagi'));
+  assert.ok(find(tree, (node) => node.props?.title === 'Edit Promo'));
+  assert.equal(find(tree, (node) => node.props?.title === 'Hapus Promo'), null);
+  page.cleanup();
+});
