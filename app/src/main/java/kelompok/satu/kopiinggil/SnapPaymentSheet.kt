@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 class SnapPaymentSheet(
     private val activity: AppCompatActivity,
     private val url: String,
+    private val onCancelOrder: (() -> Unit)?,
     private val onResult: (PaymentState) -> Unit,
 ) {
     private var pollJob: Job? = null
@@ -65,6 +66,15 @@ class SnapPaymentSheet(
             }
         }
         sheet.findViewById<View>(R.id.btnSnapClose).setOnClickListener { dialog.dismiss() }
+        var cancelRequested = false
+        sheet.findViewById<View>(R.id.btnSnapCancelOrder).apply {
+            visibility = if (onCancelOrder == null) View.GONE else View.VISIBLE
+            setOnClickListener {
+                cancelRequested = true
+                pollJob?.cancel()
+                dialog.dismiss()
+            }
+        }
 
         dialog.setContentView(sheet)
         // Latar bawaan sheet dibuat transparan agar sudut atas yang membulat terlihat.
@@ -89,6 +99,7 @@ class SnapPaymentSheet(
             pollJob?.cancel()
             web.destroy()
             onResult(result ?: PaymentState.PENDING)
+            if (cancelRequested && result == null) onCancelOrder?.invoke()
         }
 
         web.loadUrl(url)

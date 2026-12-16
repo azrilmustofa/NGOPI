@@ -42,6 +42,7 @@ class KasirPembatalanRefundActivity : AppCompatActivity() {
         tvEyebrow = findViewById(R.id.tvCancelEyebrow)
         tvSubtitle = findViewById(R.id.tvCancelSubtitle)
         etReason = findViewById(R.id.etCancelReason)
+        if (savedInstanceState == null) etReason.setText(intent.getStringExtra(EXTRA_CUSTOMER_REASON).orEmpty())
         tvRefundStatus = findViewById(R.id.tvCancelRefundStatus)
         tvActor = findViewById(R.id.tvCancelActor)
         btnConfirmCancel = findViewById(R.id.btnConfirmCancel)
@@ -169,5 +170,6 @@ class KasirPembatalanRefundActivity : AppCompatActivity() {
         const val EXTRA_TABLE_LABEL = "extra_cancel_table_label"
         const val EXTRA_STATUS = "extra_cancel_status"
         const val EXTRA_TOTAL_RP = "extra_cancel_total_rp"
+        const val EXTRA_CUSTOMER_REASON = "extra_customer_cancellation_reason"
     }
 }

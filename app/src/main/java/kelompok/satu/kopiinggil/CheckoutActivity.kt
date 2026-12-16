@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -14,6 +15,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.checkbox.MaterialCheckBox
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.user.UserInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
@@ -26,6 +28,7 @@ class CheckoutActivity : AppCompatActivity() {
     private lateinit var tvName: TextView
     private lateinit var tvPhone: TextView
     private lateinit var btnPay: TextView
+    private lateinit var btnCancelOrder: View
     private lateinit var bannerPending: View
 
     // Data akun yang dipakai untuk struk & bantuan.
@@ -40,6 +43,8 @@ class CheckoutActivity : AppCompatActivity() {
 
     // Sedang menunggu quote-cart: tombol bayar ditahan supaya pelanggan membayar total yang sudah dicek.
     private var checkingPrice = false
+    private var paymentRequestInProgress = false
+    private var sheetOpen = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,6 +62,7 @@ class CheckoutActivity : AppCompatActivity() {
         tvName = findViewById(R.id.tvCustomerName)
         tvPhone = findViewById(R.id.tvCustomerPhone)
         btnPay = findViewById(R.id.btnProceedPayment)
+        btnCancelOrder = findViewById(R.id.btnCancelOrder)
         bannerPending = findViewById(R.id.bannerPending)
         val cbConsentWa = findViewById<MaterialCheckBox>(R.id.cbConsentWa)
         val cbConsentPromo = findViewById<MaterialCheckBox>(R.id.cbConsentPromo)
@@ -80,8 +86,14 @@ class CheckoutActivity : AppCompatActivity() {
             }
         }
 
-        findViewById<View>(R.id.btnBack).setOnClickListener { finish() }
+        findViewById<View>(R.id.btnBack).setOnClickListener { onBackPressedDispatcher.onBackPressed() }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (!paymentRequestInProgress) finish()
+            }
+        })
         findViewById<View>(R.id.btnPendingHelp).setOnClickListener { openPaymentHelp() }
+        btnCancelOrder.setOnClickListener { confirmCancelOrder() }
         btnPay.setOnClickListener {
             if (customerName.isBlank() || customerPhone.isBlank()) {
                 Toast.makeText(this, R.string.checkout_profile_incomplete, Toast.LENGTH_LONG).show()
@@ -130,8 +142,7 @@ class CheckoutActivity : AppCompatActivity() {
     // create-payment menghitung ulang semuanya dan menolak menu yang habis.
     private fun refreshQuote() {
         checkingPrice = true
-        btnPay.isEnabled = false
-        btnPay.setText(R.string.checkout_btn_checking)
+        renderPending()
         lifecycleScope.launch {
             try {
                 val quote = OrderManager.quoteCart()
@@ -140,7 +151,6 @@ class CheckoutActivity : AppCompatActivity() {
                 android.util.Log.w("Checkout", "Cek harga gagal, pakai perkiraan app", e)
             } finally {
                 checkingPrice = false
-                btnPay.isEnabled = true
                 renderPending()
             }
         }
@@ -209,7 +219,8 @@ class CheckoutActivity : AppCompatActivity() {
             continuePayment(retry = false)
             return
         }
-        btnPay.isEnabled = false
+        paymentRequestInProgress = true
+        renderPending()
         lifecycleScope.launch {
             try {
                 openSheet(OrderManager.createPayment(checkoutKey, consentPromo, assistedCustomer).redirectUrl)
@@ -224,7 +235,8 @@ class CheckoutActivity : AppCompatActivity() {
                 // Bisa jadi menu habis/harga berubah tepat sebelum bayar: cek ulang supaya pop-up perubahan muncul.
                 refreshQuote()
             } finally {
-                if (!checkingPrice) btnPay.isEnabled = true
+                paymentRequestInProgress = false
+                renderPending()
             }
         }
     }
@@ -232,7 +244,8 @@ class CheckoutActivity : AppCompatActivity() {
     // Pesanan sudah dibuat tapi belum lunas: buka lagi transaksi yang masih berlaku, atau (retry / sudah
     // kedaluwarsa) minta transaksi baru untuk pesanan yang sama lewat retry-payment.
     private fun continuePayment(retry: Boolean) {
-        btnPay.isEnabled = false
+        paymentRequestInProgress = true
+        renderPending()
         lifecycleScope.launch {
             try {
                 val result = if (retry) OrderManager.retryPayment() else OrderManager.resumePayment()
@@ -254,7 +267,8 @@ class CheckoutActivity : AppCompatActivity() {
                 android.util.Log.e("Checkout", "Gagal melanjutkan pembayaran", e)
                 Toast.makeText(this@CheckoutActivity, e.toUserMessage(this@CheckoutActivity, R.string.err_payment_create_failed), Toast.LENGTH_LONG).show()
             } finally {
-                btnPay.isEnabled = true
+                paymentRequestInProgress = false
+                renderPending()
             }
         }
     }
@@ -274,14 +288,15 @@ class CheckoutActivity : AppCompatActivity() {
     }
 
     private fun openSheet(url: String) {
-        btnPay.isEnabled = false
-        SnapPaymentSheet(this, url) { state ->
-            btnPay.isEnabled = true
+        sheetOpen = true
+        renderPending()
+        SnapPaymentSheet(this, url, onCancelOrder = if (assistedCustomer == null) ::confirmCancelOrder else null) { state ->
+            sheetOpen = false
+            renderPending()
             when (state) {
                 PaymentState.PAID -> openStatus()
                 // Pesanan tetap tersimpan; coba lagi = transaksi baru untuk pesanan yang sama.
                 PaymentState.FAILED -> {
-                    renderPending()
                     AlertDialog.Builder(this)
                         .setTitle(R.string.pay_failed_title)
                         .setMessage(R.string.pay_failed_message)
@@ -296,6 +311,43 @@ class CheckoutActivity : AppCompatActivity() {
         }.show()
     }
 
+    private fun confirmCancelOrder() {
+        val pending = OrderManager.pendingPayment ?: return
+        if (assistedCustomer != null || paymentRequestInProgress) return
+        AlertDialog.Builder(this)
+            .setTitle(R.string.checkout_cancel_order_title)
+            .setMessage(getString(R.string.checkout_cancel_order_confirm, pending.publicId))
+            .setNegativeButton(R.string.checkout_keep_order, null)
+            .setPositiveButton(R.string.checkout_cancel_order) { _, _ -> cancelOrder(pending.orderId) }
+            .show()
+    }
+
+    private fun cancelOrder(orderId: String) {
+        paymentRequestInProgress = true
+        renderPending()
+        lifecycleScope.launch {
+            try {
+                when (OrderManager.cancelPendingOrder(orderId)) {
+                    CustomerCancelStatus.CANCELLED -> {
+                        Toast.makeText(this@CheckoutActivity, R.string.checkout_order_cancelled, Toast.LENGTH_LONG).show()
+                        finish()
+                    }
+                    CustomerCancelStatus.PAID -> {
+                        if (OrderManager.checkPayment() == PaymentState.PAID) openStatus()
+                        else Toast.makeText(this@CheckoutActivity, R.string.checkout_cancel_already_paid, Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(this@CheckoutActivity, e.toUserMessage(this@CheckoutActivity, R.string.checkout_cancel_failed), Toast.LENGTH_LONG).show()
+            } finally {
+                paymentRequestInProgress = false
+                if (!isFinishing) renderPending()
+            }
+        }
+    }
+
     private fun openPaymentHelp() {
         startActivity(Intent(this, BantuanActivity::class.java).apply {
             putExtra(BantuanActivity.EXTRA_TABLE_ID, CartManager.tableId)
@@ -307,10 +359,17 @@ class CheckoutActivity : AppCompatActivity() {
 
     // Ada transaksi yang belum selesai: tampilkan penanda dan ubah tombol jadi "Lanjutkan pembayaran".
     private fun renderPending() {
-        if (checkingPrice) return
         val pending = OrderManager.pendingPayment != null
+        val busy = checkingPrice || paymentRequestInProgress || sheetOpen
         bannerPending.visibility = if (pending) View.VISIBLE else View.GONE
-        btnPay.setText(if (pending) R.string.checkout_btn_continue else R.string.checkout_btn_pay)
+        btnCancelOrder.visibility = if (pending && assistedCustomer == null) View.VISIBLE else View.GONE
+        btnCancelOrder.isEnabled = !busy
+        btnPay.isEnabled = !busy
+        btnPay.setText(when {
+            checkingPrice -> R.string.checkout_btn_checking
+            pending -> R.string.checkout_btn_continue
+            else -> R.string.checkout_btn_pay
+        })
     }
 
     private fun bindAccount(user: UserInfo?) {

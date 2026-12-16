@@ -142,6 +142,8 @@ class KasirTransaksiVerifikasiActivity : AppCompatActivity() {
             putExtra(KasirPembatalanRefundActivity.EXTRA_TABLE_LABEL, tableLabel)
             putExtra(KasirPembatalanRefundActivity.EXTRA_STATUS, currentStatus)
             putExtra(KasirPembatalanRefundActivity.EXTRA_TOTAL_RP, totalRp)
+            putExtra(KasirPembatalanRefundActivity.EXTRA_CUSTOMER_REASON,
+                this@KasirTransaksiVerifikasiActivity.intent.getStringExtra(KasirPembatalanRefundActivity.EXTRA_CUSTOMER_REASON))
         }
         cancelLauncher.launch(intent)
     }

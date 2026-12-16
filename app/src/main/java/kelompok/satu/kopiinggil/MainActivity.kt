@@ -32,7 +32,15 @@ class MainActivity : AppCompatActivity() {
     private var tableNumber = 0
     private var tableId = ""
 
+    private fun canOpenTable(id: String): Boolean {
+        val pending = OrderManager.pendingPayment ?: return true
+        if (pending.tableId == id) return true
+        Toast.makeText(this, R.string.change_table_pending, Toast.LENGTH_LONG).show()
+        return false
+    }
+
     private fun openHome() {
+        if (!canOpenTable(tableId)) return
         startActivity(
             Intent(this, HomeActivity::class.java)
                 .putExtra(HomeActivity.EXTRA_TABLE, tableNumber)
@@ -60,6 +68,7 @@ class MainActivity : AppCompatActivity() {
                         .show(supportFragmentManager, InvalidQrFragment.TAG)
                 }
             } else {
+                if (!canOpenTable(table.id)) return@launch
                 tableNumber = table.tableNumber
                 tableId = table.id
                 tvTableNumber.setTextSize(TypedValue.COMPLEX_UNIT_SP, 52f)

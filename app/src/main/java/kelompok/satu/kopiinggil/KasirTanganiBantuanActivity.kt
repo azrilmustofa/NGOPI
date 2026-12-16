@@ -60,6 +60,7 @@ class KasirTanganiBantuanActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.tvHelpSubtitle).text = "$order Status ${request.status}"
         findViewById<TextView>(R.id.tvHelpTopic).text = request.topicTitle()
         findViewById<TextView>(R.id.tvHelpDesc).text = when (request.topic) {
+            "CANCELLATION" -> getString(R.string.cashier_paid_cancel_details, request.cancellationReason.orEmpty())
             "PAYMENT" -> "Pelanggan ingin memastikan status pembayaran. Datangi meja dan periksa order bersama pelanggan."
             "ORDER" -> "Pelanggan membutuhkan bantuan terkait pesanan atau informasi alergi."
             "RECEIPT" -> "Pelanggan membutuhkan bantuan nomor WhatsApp atau struk transaksi."
@@ -69,7 +70,11 @@ class KasirTanganiBantuanActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.tvHelpAge).text = requestAge(request.lastRequestedAt)
         findViewById<TextView>(R.id.tvHelpPaymentBadge).text = request.paymentStatus ?: "BELUM ADA ORDER"
         primaryButton.isEnabled = request.status != "RESOLVED"
-        primaryButton.text = when (request.status) {
+        primaryButton.text = if (request.topic == "CANCELLATION") when (request.status) {
+            "OPEN" -> getString(R.string.cashier_paid_cancel_review)
+            "ACKNOWLEDGED" -> getString(R.string.cashier_paid_cancel_close)
+            else -> getString(R.string.cashier_paid_cancel_closed)
+        } else when (request.status) {
             "OPEN" -> "Terima permintaan"
             "ACKNOWLEDGED" -> "Tandai bantuan selesai"
             else -> "Bantuan selesai"
@@ -114,6 +119,7 @@ class KasirTanganiBantuanActivity : AppCompatActivity() {
             putExtra(KasirTransaksiVerifikasiActivity.EXTRA_STATUS, request.paymentStatus)
             putExtra(KasirTransaksiVerifikasiActivity.EXTRA_TOTAL_RP, request.totalRp ?: 0)
             putExtra(KasirTransaksiVerifikasiActivity.EXTRA_CREATED_AT, request.orderCreatedAt)
+            putExtra(KasirPembatalanRefundActivity.EXTRA_CUSTOMER_REASON, request.cancellationReason)
         })
     }
 

@@ -36,6 +36,9 @@ await db.exec(`
     actor_uid uuid, actor_type actor_type not null, from_status order_status, to_status order_status not null, note text,
     created_at timestamptz default now());
   create table private_customer (order_id uuid references customer_order, name text, phone_e164 text);
+  create table payment_attempt (id uuid primary key default gen_random_uuid(), order_id uuid references customer_order,
+    status text not null default 'CREATING', provider_order_id text, snap_token text, redirect_url text,
+    updated_at timestamptz default now());
   create table order_item (id uuid primary key default gen_random_uuid(), order_id uuid references customer_order,
     name_snapshot text, quantity integer, line_total_rp integer, note text);
   create table order_item_option (id uuid primary key default gen_random_uuid(), order_item_id uuid references order_item,
@@ -46,6 +49,7 @@ await db.exec(`
   alter table audit_log enable row level security;
   grant select on private_customer, audit_log to authenticated;
   grant all on customer_order, order_status_history to public, anon, authenticated, service_role;
+  grant select, insert, update on payment_attempt to service_role;
   grant update (total_rp), insert (status) on customer_order to authenticated;
   create function public.create_order(text,text,text,jsonb) returns jsonb language sql security definer
     as $$ select '{"status":"PAID"}'::jsonb $$;
@@ -54,6 +58,7 @@ await db.exec(`
 const migration = readFileSync(new URL('../../supabase/order_operations.sql', import.meta.url), 'utf8');
 await db.exec(migration);
 await db.exec(migration);
+await db.exec(readFileSync(new URL('../../supabase/customer_order_cancel.sql', import.meta.url), 'utf8'));
 
 async function login(uid, role = 'authenticated') {
   await db.exec('reset role');
@@ -164,4 +169,50 @@ test('receipt RPC restricts private data to active cashiers/admins and returns t
   assert.equal((await db.query('select count(*)::int n from order_status_history where order_id=$1', [id])).rows[0].n, 0);
   await move(id, 'PAID', 'CANCELLED', 'Batal sebelum kirim ulang');
   await assert.rejects(db.query('select get_order_receipt($1)', [id]), /dibatalkan/);
+});
+
+test('customer cancellation is private, requires provider closure, and stops new attempts for a cancelled order', async () => {
+  const id = await newOrder('AWAITING_PAYMENT');
+  await db.query('update customer_order set owner_uid=$2 where id=$1', [id, staff.CUSTOMER]);
+  await db.query(`insert into payment_attempt(order_id, status, provider_order_id, snap_token)
+    values ($1,'PENDING','MID-CANCEL','snap-token')`, [id]);
+  const begin = async (owner = staff.CUSTOMER) => (await db.query(
+    'select begin_customer_order_cancel($1,$2) as claim', [id, owner],
+  )).rows[0].claim;
+  const finish = async (claim, closed) => (await db.query(
+    'select finish_customer_order_cancel($1,$2,$3) as result', [id, claim.claim_at, closed],
+  )).rows[0].result;
+
+  await login(staff.CUSTOMER);
+  await assert.rejects(begin(), /permission denied/);
+  await login(null, 'service_role');
+  assert.equal((await begin(staff.CASHIER)).status, 'NOT_FOUND');
+  const first = await begin();
+  assert.equal(first.attempts[0].provider_order_id, 'MID-CANCEL');
+  assert.equal((await begin()).status, 'BUSY');
+  await assert.rejects(db.query('insert into payment_attempt(order_id) values ($1)', [id]), /status pesanan sudah berubah/);
+  await assert.rejects(db.query("update customer_order set status='CANCELLED', cancellation_reason='provider' where id=$1", [id]), /masih diproses/);
+  assert.equal(await finish(first, false), 'RELEASED');
+  assert.equal((await db.query('select status from customer_order where id=$1', [id])).rows[0].status, 'AWAITING_PAYMENT');
+  const second = await begin();
+  assert.equal(await finish(first, true), 'CONFLICT');
+  assert.equal(await finish(second, true), 'CANCELLED');
+  assert.equal((await begin()).status, 'CANCELLED');
+  assert.equal((await db.query('select status from payment_attempt where order_id=$1', [id])).rows[0].status, 'CANCELLED');
+  await assert.rejects(db.query('insert into payment_attempt(order_id) values ($1)', [id]), /status pesanan sudah berubah/);
+});
+
+test('completed payment takes precedence over a claim to cancel', async () => {
+  const id = await newOrder('AWAITING_PAYMENT');
+  await db.query('update customer_order set owner_uid=$2 where id=$1', [id, staff.CUSTOMER]);
+  const begin = async () => (await db.query('select begin_customer_order_cancel($1,$2) as claim', [id, staff.CUSTOMER])).rows[0].claim;
+  await db.query('insert into payment_attempt(order_id) values ($1)', [id]);
+  assert.equal((await begin()).status, 'BUSY');
+  await db.query("update payment_attempt set status='PENDING', snap_token='snap-token' where order_id=$1", [id]);
+  const claim = await begin();
+  await db.query("update payment_attempt set status='PAID' where order_id=$1", [id]);
+  const result = await db.query('select finish_customer_order_cancel($1,$2,true) as result', [id, claim.claim_at]);
+  assert.equal(result.rows[0].result, 'PAID');
+  await db.query("update customer_order set status='PAID' where id=$1", [id]);
+  assert.equal((await begin()).status, 'PAID');
 });

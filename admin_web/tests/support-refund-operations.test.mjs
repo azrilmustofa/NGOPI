@@ -25,6 +25,7 @@ await db.exec(`
   insert into staff_user values ('${uid.CASHIER}','Kasir','CASHIER',true), ('${uid.BARISTA}','Barista','BARISTA',true);
   create table cafe_table (id text primary key, label text, is_active boolean not null default true);
   insert into cafe_table values ('TBL-01','Meja 01',true), ('TBL-OFF','Meja Tutup',false);
+  create table table_qr (token uuid primary key, table_id text references cafe_table);
   create table customer_order (id uuid primary key default gen_random_uuid(), public_id text unique,
     table_id text references cafe_table, status order_status not null, owner_uid uuid,
     subtotal_rp integer default 20000, tax_rp integer default 2000, service_charge_rp integer default 1000,
@@ -49,6 +50,10 @@ await db.exec(readFileSync(new URL('../../supabase/order_operations.sql', import
 const migration = readFileSync(new URL('../../supabase/support_refund_operations.sql', import.meta.url), 'utf8');
 await db.exec(migration);
 await db.exec(migration);
+await db.exec(readFileSync(new URL('../../supabase/invalid_qr_support.sql', import.meta.url), 'utf8'));
+const cancellationMigration = readFileSync(new URL('../../supabase/paid_order_cancellation_request.sql', import.meta.url), 'utf8');
+await db.exec(cancellationMigration);
+await db.exec(cancellationMigration);
 
 async function login(user, role = 'authenticated') {
   await db.exec('reset role');
@@ -120,4 +125,58 @@ test('unpaid orders need no refund, cash payments require manual refund, and cus
   await login(uid.CASHIER);
   assert.equal((await db.query("select request_order_refund($1,'AWAITING_PAYMENT','Pelanggan tidak jadi pesan') result", [unpaid])).rows[0].result.refund_status, 'NOT_REQUIRED');
   assert.equal((await db.query("select request_order_refund($1,'PAID','Kembalikan pembayaran tunai') result", [cash])).rows[0].result.refund_status, 'MANUAL_REQUIRED');
+});
+
+test('paid cancellation requests reach the cashier without merging or changing the order or payment', async () => {
+  const orderId = await order('ACCEPTED', 'NG-ASK-CANCEL', true);
+  await db.query(`insert into payment_attempt(order_id,provider_order_id,status,payment_method,amount_rp,paid_at)
+    values ($1,'MID-ASK-CANCEL','PAID','QRIS',23000,now())`, [orderId]);
+  await login(uid.CUSTOMER);
+  const send = (publicId, reason) => db.query('select request_paid_order_cancellation($1,$2) status', [publicId, reason]);
+  await assert.rejects(send('NG-ASK-CANCEL', '  '), /Alasan wajib/);
+  const regularHelp = (await db.query("select request_support('RECEIPT','TBL-01',null) result")).rows[0].result;
+  assert.equal((await send('#NG-ASK-CANCEL', 'Salah memilih menu')).rows[0].status, 'OPEN');
+  assert.equal((await send('NG-ASK-CANCEL', 'Pengajuan ganda')).rows[0].status, 'OPEN');
+  assert.equal((await db.query("select get_my_support_request('TBL-01') result")).rows[0].result.id, regularHelp.id);
+  await db.exec('reset role');
+  await db.query("update support_request set last_requested_at = now() - interval '1 minute' where id=$1", [regularHelp.id]);
+  await login(uid.CUSTOMER);
+  const qrHelp = (await db.query("select request_invalid_qr_support('TBL-01') result")).rows[0].result;
+  assert.equal(qrHelp.id, regularHelp.id);
+  assert.equal(qrHelp.topic, 'QR');
+
+  await login(uid.BARISTA);
+  assert.equal((await db.query("select get_my_paid_order_cancellation('NG-ASK-CANCEL') status")).rows[0].status, null);
+  await assert.rejects(send('NG-ASK-CANCEL', 'Bukan pesanan sendiri'), /Pesanan tidak ditemukan/);
+
+  await login(uid.CASHIER);
+  const queue = (await db.query('select list_active_support_requests() result')).rows[0].result;
+  const matches = queue.filter((request) => request.topic === 'CANCELLATION');
+  assert.equal(matches.length, 1);
+  const [request] = matches;
+  assert.equal(request.order_id, orderId);
+  assert.equal(request.cancellation_reason, 'Salah memilih menu');
+  await db.query("select update_support_request($1,'OPEN','ACKNOWLEDGED')", [request.id]);
+
+  await login(uid.CUSTOMER);
+  assert.equal((await db.query("select get_my_paid_order_cancellation('NG-ASK-CANCEL') status")).rows[0].status, 'ACKNOWLEDGED');
+  await login(null, 'service_role');
+  assert.equal((await db.query('select status from customer_order where id=$1', [orderId])).rows[0].status, 'ACCEPTED');
+  assert.equal((await db.query('select status from payment_attempt where order_id=$1', [orderId])).rows[0].status, 'PAID');
+
+  await login(uid.CASHIER);
+  const refund = (await db.query("select request_order_refund($1,'ACCEPTED',$2) result", [orderId, request.cancellation_reason])).rows[0].result;
+  assert.equal(refund.refund_status, 'REQUESTED');
+  await db.query("select update_support_request($1,'ACKNOWLEDGED','RESOLVED')", [request.id]);
+  await login(uid.CUSTOMER);
+  assert.equal((await db.query("select get_my_paid_order_cancellation('NG-ASK-CANCEL') status")).rows[0].status, 'RESOLVED');
+});
+
+test('customer cannot start a cancellation request before payment or after production begins', async () => {
+  await order('AWAITING_PAYMENT', 'NG-NOT-PAID');
+  await order('PREPARING', 'NG-IN-PRODUCTION', true);
+  await login(uid.CUSTOMER);
+  for (const code of ['NG-NOT-PAID', 'NG-IN-PRODUCTION']) {
+    await assert.rejects(db.query('select request_paid_order_cancellation($1,$2)', [code, 'Tidak jadi']), /sebelum barista/);
+  }
 });

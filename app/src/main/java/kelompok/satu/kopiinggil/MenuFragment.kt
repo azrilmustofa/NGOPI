@@ -40,6 +40,11 @@ class MenuFragment : Fragment(R.layout.fragment_menu) {
         val table = requireArguments().getInt(ARG_TABLE, 0)
         view.findViewById<TextView>(R.id.tvTableBadge).text =
             if (table > 0) getString(R.string.menu_table_badge, table) else getString(R.string.table_placeholder)
+        val home = requireActivity() as HomeActivity
+        view.findViewById<View>(R.id.btnChangeTable).apply {
+            visibility = if (home.intent.getBooleanExtra(HomeActivity.EXTRA_ASSISTED_ORDER, false)) View.GONE else View.VISIBLE
+            setOnClickListener { home.returnToTableScanner() }
+        }
         if (AssistedOrderSession.forTable(CartManager.tableId) != null) {
             view.findViewById<TextView>(R.id.tvMenuEyebrow).text = "KASIR / PILIH MENU"
             view.findViewById<TextView>(R.id.tvMenuTitle).text = "Pilih pesanan pelanggan"

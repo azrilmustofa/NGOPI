@@ -24,6 +24,7 @@ data class SupportRequest(
     @SerialName("payment_status") val paymentStatus: String? = null,
     @SerialName("order_created_at") val orderCreatedAt: String? = null,
     @SerialName("total_rp") val totalRp: Int? = null,
+    @SerialName("cancellation_reason") val cancellationReason: String? = null,
     val merged: Boolean = false,
     @SerialName("cooldown_seconds") val cooldownSeconds: Int = 0,
 )
@@ -33,6 +34,7 @@ fun SupportRequest.topicTitle(): String = when (topic) {
     "PAYMENT" -> "Bantuan pembayaran"
     "ORDER" -> "Pesanan atau alergi"
     "RECEIPT" -> "Nomor WhatsApp atau struk"
+    "CANCELLATION" -> "Pengajuan pembatalan pesanan"
     else -> "Bantuan di meja"
 }
 
@@ -52,6 +54,17 @@ suspend fun requestInvalidQrSupport(qrCode: String): SupportRequest =
 suspend fun loadMySupportRequest(tableId: String): SupportRequest? =
     supabase.postgrest.rpc("get_my_support_request", buildJsonObject {
         put("p_table_id", tableId)
+    }).decodeAs()
+
+suspend fun requestPaidOrderCancellation(orderNumber: String, reason: String): String =
+    supabase.postgrest.rpc("request_paid_order_cancellation", buildJsonObject {
+        put("p_order_public_id", orderNumber.removePrefix("#"))
+        put("p_reason", reason)
+    }).decodeAs()
+
+suspend fun loadPaidOrderCancellation(orderNumber: String): String? =
+    supabase.postgrest.rpc("get_my_paid_order_cancellation", buildJsonObject {
+        put("p_order_public_id", orderNumber.removePrefix("#"))
     }).decodeAs()
 
 suspend fun loadActiveSupportRequests(): List<SupportRequest> =

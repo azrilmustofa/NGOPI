@@ -67,6 +67,7 @@ data class PendingPayment(
     val redirectUrl: String,
     val expiresAtMillis: Long,
     val table: Int,
+    val tableId: String,
     val items: List<CartItem>,
     val subtotal: Int,
     val tax: Int,
@@ -74,6 +75,9 @@ data class PendingPayment(
 )
 
 enum class PaymentState { PENDING, PAID, FAILED }
+
+@Serializable
+enum class CustomerCancelStatus { CANCELLED, PAID }
 
 // Hasil melanjutkan / mencoba ulang pembayaran pesanan yang sama.
 sealed interface PaymentResume {
@@ -84,7 +88,10 @@ sealed interface PaymentResume {
 }
 
 @Serializable
-private data class RetryPaymentParams(@SerialName("order_id") val orderId: String)
+private data class PaymentOrderParams(@SerialName("order_id") val orderId: String)
+
+@Serializable
+private data class CustomerCancelResult(val status: CustomerCancelStatus)
 
 @Serializable
 private data class RetryPaymentResult(
@@ -306,9 +313,11 @@ object OrderManager {
         assistedCustomer: AssistedCustomer? = null,
     ): PendingPayment {
         val items = CartManager.items.map { it.copy() }
+        val tableId = CartManager.tableId
+        val tableNumber = CartManager.tableNumber
         val body = json.encodeToString(
             CreatePaymentParams(
-                tableId = CartManager.tableId,
+                tableId = tableId,
                 checkoutKey = checkoutKey,
                 items = items.map { item ->
                     ItemParam(item.barang.id, item.quantity, item.catatan, item.pilihan.map { it.id })
@@ -331,7 +340,8 @@ object OrderManager {
             publicId = result.publicId,
             redirectUrl = result.redirectUrl,
             expiresAtMillis = System.currentTimeMillis() + PAYMENT_WINDOW_MS,
-            table = CartManager.tableNumber,
+            table = tableNumber,
+            tableId = tableId,
             items = items,
             subtotal = result.subtotal,
             tax = result.tax + result.service,
@@ -361,7 +371,7 @@ object OrderManager {
     // dengan nominal yang sudah terkunci. Server menjaga satu transaksi aktif per pesanan.
     suspend fun retryPayment(): PaymentResume {
         val pending = pendingPayment ?: return PaymentResume.Closed(null)
-        val raw = callFunction("retry-payment", json.encodeToString(RetryPaymentParams(pending.orderId)))
+        val raw = callFunction("retry-payment", json.encodeToString(PaymentOrderParams(pending.orderId)))
         val result = try {
             json.decodeFromString<RetryPaymentResult>(raw)
         } catch (e: SerializationException) {
@@ -392,6 +402,15 @@ object OrderManager {
         }
     }
 
+    suspend fun cancelPendingOrder(orderId: String): CustomerCancelStatus {
+        val raw = callFunction("cancel-customer-order", json.encodeToString(PaymentOrderParams(orderId)))
+        val result = json.decodeFromString<CustomerCancelResult>(raw)
+        if (result.status == CustomerCancelStatus.CANCELLED && pendingPayment?.orderId == orderId) {
+            pendingPayment = null
+        }
+        return result.status
+    }
+
     suspend fun checkPaymentStatusAsCashier(orderId: String): CashierPaymentCheck {
         val raw = callFunction("check-payment-status", json.encodeToString(CashierPaymentCheckParams(orderId)))
         return try {
@@ -405,11 +424,13 @@ object OrderManager {
     // dan keranjang dikosongkan.
     suspend fun checkPayment(): PaymentState {
         val pending = pendingPayment ?: return PaymentState.FAILED
-        val attempt = supabase.from("payment_attempt").select {
+        val attempts = supabase.from("payment_attempt").select {
             filter { eq("order_id", pending.orderId) }
             order("created_at", Order.DESCENDING)
-            limit(1)
-        }.decodeList<PaymentAttemptDto>().firstOrNull() ?: return PaymentState.PENDING
+        }.decodeList<PaymentAttemptDto>()
+        val attempt = attempts.firstOrNull { it.status == "PAID" }
+            ?: attempts.firstOrNull()
+            ?: return PaymentState.PENDING
 
         android.util.Log.d("OrderManager", "cek bayar ${pending.publicId} attempt=${attempt.status}")
         return when (attempt.status) {

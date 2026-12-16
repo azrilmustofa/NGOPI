@@ -3,19 +3,27 @@ package kelompok.satu.kopiinggil
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.os.Bundle
+import android.text.InputFilter
+import android.text.InputType
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.annotation.LayoutRes
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -30,6 +38,8 @@ class StatusPesananActivity : AppCompatActivity() {
     private var progress = OrderProgress("PAID", emptyMap())
     private var offline = false
     private var lastUpdated = now()
+    private var cancellationStatus: String? = null
+    private var submittingCancellation = false
 
     @LayoutRes
     private var shownLayout = 0
@@ -66,11 +76,24 @@ class StatusPesananActivity : AppCompatActivity() {
             order = order.copy(status = progress.status)
             lastUpdated = now()
             offline = false
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.w("StatusPesanan", "Gagal memperbarui status", e)
             offline = true
         }
         render()
+        if (progress.status in FINAL_STATUSES || submittingCancellation) return
+        try {
+            withTimeoutOrNull(POLL_INTERVAL_MS) { loadPaidOrderCancellation(order.number) }?.let {
+                cancellationStatus = it
+                renderCancellation()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("StatusPesanan", "Gagal memperbarui pengajuan pembatalan", e)
+        }
     }
 
     private fun render() {
@@ -91,6 +114,7 @@ class StatusPesananActivity : AppCompatActivity() {
 
     private fun renderProgress() {
         if (useLayout(R.layout.activity_status_pesanan)) {
+            findViewById<View>(R.id.btnRequestPaidCancellation).setOnClickListener { showCancellationDialog() }
             findViewById<TextView>(R.id.tvPaidTotal).text = order.total.toRupiah()
             findViewById<TextView>(R.id.tvOrderSummaryTotal).text = order.total.toRupiah()
             findViewById<View>(R.id.btnOrderAgain).setOnClickListener { backToHome(R.id.nav_menu) }
@@ -122,7 +146,76 @@ class StatusPesananActivity : AppCompatActivity() {
         findViewById<View>(R.id.bannerOffline).visibility = if (offline) View.VISIBLE else View.GONE
         findViewById<TextView>(R.id.tvOfflineNote).text = getString(R.string.status_offline, lastUpdated)
 
+        renderCancellation()
         renderTimeline(findViewById(R.id.llTimeline))
+    }
+
+    private fun renderCancellation() {
+        if (shownLayout != R.layout.activity_status_pesanan) return
+        val note = findViewById<TextView>(R.id.tvPaidCancellationStatus)
+        val statusMessage = if (progress.status in FINAL_STATUSES) null else when (cancellationStatus) {
+            "OPEN" -> R.string.paid_cancel_waiting
+            "ACKNOWLEDGED" -> R.string.paid_cancel_acknowledged
+            "RESOLVED" -> R.string.paid_cancel_closed
+            else -> null
+        }
+        note.visibility = if (statusMessage == null) View.GONE else View.VISIBLE
+        if (statusMessage != null) note.setText(statusMessage)
+        findViewById<View>(R.id.btnRequestPaidCancellation).apply {
+            visibility = if (cancellationStatus == null && progress.status in CANCELLABLE_STATUSES) View.VISIBLE else View.GONE
+            isEnabled = !submittingCancellation
+        }
+    }
+
+    private fun showCancellationDialog() {
+        if (submittingCancellation || cancellationStatus != null || progress.status !in CANCELLABLE_STATUSES) return
+
+        val reason = EditText(this).apply {
+            setHint(R.string.paid_cancel_reason)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            minLines = 2
+            filters = arrayOf(InputFilter.LengthFilter(255))
+        }
+        val padding = (24 * resources.displayMetrics.density).toInt()
+        val container = FrameLayout(this).apply {
+            setPadding(padding, 0, padding, 0)
+            addView(reason)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.paid_cancel_title)
+            .setMessage(R.string.paid_cancel_explanation)
+            .setView(container)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.paid_cancel_send, null)
+            .show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val message = reason.text.toString().trim()
+            if (message.length < 3) {
+                reason.error = getString(R.string.paid_cancel_reason_short)
+            } else {
+                dialog.dismiss()
+                submitCancellation(message)
+            }
+        }
+    }
+
+    private fun submitCancellation(reason: String) {
+        if (submittingCancellation || cancellationStatus != null) return
+        submittingCancellation = true
+        renderCancellation()
+        lifecycleScope.launch {
+            try {
+                cancellationStatus = requestPaidOrderCancellation(order.number, reason)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(this@StatusPesananActivity,
+                    e.toUserMessage(this@StatusPesananActivity, R.string.paid_cancel_failed), Toast.LENGTH_LONG).show()
+            } finally {
+                submittingCancellation = false
+                renderCancellation()
+            }
+        }
     }
 
     // Lima tahap; PAID/ACCEPTED berarti menunggu tahap berikutnya, PREPARING/READY berarti tahap itu sedang berjalan.
@@ -222,6 +315,7 @@ class StatusPesananActivity : AppCompatActivity() {
     private companion object {
         const val POLL_INTERVAL_MS = 5_000L
         val FINAL_STATUSES = setOf("COMPLETED", "CANCELLED")
+        val CANCELLABLE_STATUSES = setOf("PAID", "ACCEPTED")
         val STEP_TITLES = listOf(
             R.string.status_step_payment,
             R.string.status_step_order,
