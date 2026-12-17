@@ -45,6 +45,11 @@ class MenuFragment : Fragment(R.layout.fragment_menu) {
             visibility = if (home.intent.getBooleanExtra(HomeActivity.EXTRA_ASSISTED_ORDER, false)) View.GONE else View.VISIBLE
             setOnClickListener { home.returnToTableScanner() }
         }
+        // Gemini AI: pelanggan bisa minta rekomendasi menu lewat chat.
+        view.findViewById<View>(R.id.btnAskAi).apply {
+            visibility = if (AssistedOrderSession.forTable(CartManager.tableId) != null) View.GONE else View.VISIBLE
+            setOnClickListener { startActivity(android.content.Intent(requireContext(), AiBaristaActivity::class.java)) }
+        }
         if (AssistedOrderSession.forTable(CartManager.tableId) != null) {
             view.findViewById<TextView>(R.id.tvMenuEyebrow).text = "KASIR / PILIH MENU"
             view.findViewById<TextView>(R.id.tvMenuTitle).text = "Pilih pesanan pelanggan"

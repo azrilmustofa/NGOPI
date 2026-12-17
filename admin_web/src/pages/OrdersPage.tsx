@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { supabase, formatRupiah } from '../lib/supabase';
 import type { CustomerOrder, OrderItem, CafeTable, OrderStatus } from '../types';
+import { decryptNote } from '../lib/noteCrypto';
 
 export const OrdersPage: React.FC = () => {
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
@@ -33,7 +34,11 @@ export const OrdersPage: React.FC = () => {
       if (tablesRes.data) setTables(tablesRes.data as CafeTable[]);
       if (itemsRes.data) {
         const grouped: Record<string, OrderItem[]> = {};
-        (itemsRes.data as OrderItem[]).forEach((item) => {
+        // Catatan pesanan disimpan terenkripsi AES oleh aplikasi Android; didekripsi di sini untuk ditampilkan.
+        const items = await Promise.all(
+          (itemsRes.data as OrderItem[]).map(async (item) => ({ ...item, note: await decryptNote(item.note) })),
+        );
+        items.forEach((item) => {
           if (!grouped[item.order_id]) grouped[item.order_id] = [];
           grouped[item.order_id].push(item);
         });

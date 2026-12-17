@@ -39,7 +39,7 @@ private data class StaffOrderItemDto(
     @SerialName("order_id") val orderId: String = "",
     @SerialName("name_snapshot") val nameSnapshot: String = "",
     val quantity: Int = 1,
-    val note: String? = null,
+    @Serializable(with = EncryptedNoteSerializer::class) val note: String? = null,
 )
 
 class StaffAntreanFragment : Fragment(R.layout.fragment_staff_antrean) {

@@ -8,13 +8,40 @@
 //      persetujuan), payment_attempt
 //   4. minta Snap token ke Midtrans, simpan redirect_url, kembalikan ke app (dibuka app sebagai pop-up)
 //
-// Secret yang dibutuhkan: MIDTRANS_SERVER_KEY (SUPABASE_URL & SUPABASE_SERVICE_ROLE_KEY sudah otomatis ada).
+// Secret yang dibutuhkan: MIDTRANS_SERVER_KEY dan AES_KEY (SUPABASE_URL & SUPABASE_SERVICE_ROLE_KEY sudah otomatis ada).
+// AES_KEY = kunci AES-256 (Base64, 32 byte), sama dengan aes.key di Android dan VITE_AES_KEY di admin web.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const MIDTRANS_SERVER_KEY = Deno.env.get("MIDTRANS_SERVER_KEY") ?? "";
+const AES_KEY = (Deno.env.get("AES_KEY") ?? "").trim();
+
+// Enkripsi data pribadi pelanggan (nama, WhatsApp) dengan AES-256-GCM sebelum disimpan di private_customer.
+// Format sama dengan aplikasi Android: "enc:v1:" + Base64(IV 12 byte + ciphertext + tag 16 byte).
+let aesKeyPromise: Promise<CryptoKey> | null = null;
+function aesKey(): Promise<CryptoKey> {
+  if (!aesKeyPromise) {
+    const raw = Uint8Array.from(atob(AES_KEY), (c) => c.charCodeAt(0));
+    if (raw.length !== 32) throw new Error("AES_KEY harus 32 byte (Base64)");
+    aesKeyPromise = crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt"]);
+  }
+  return aesKeyPromise;
+}
+
+async function encryptPersonal(plain: string): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const sealed = new Uint8Array(
+    await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await aesKey(), new TextEncoder().encode(plain)),
+  );
+  const all = new Uint8Array(iv.length + sealed.length);
+  all.set(iv);
+  all.set(sealed, iv.length);
+  let bin = "";
+  all.forEach((b) => (bin += String.fromCharCode(b)));
+  return "enc:v1:" + btoa(bin);
+}
 
 // Key sandbox diawali "SB-"; selain itu dianggap production.
 const SNAP_URL = MIDTRANS_SERVER_KEY.startsWith("SB-")
@@ -178,6 +205,7 @@ async function loadDiscounts(basePrices: Map<string, number>): Promise<Map<strin
 
 async function handle(req: Request) {
   if (!MIDTRANS_SERVER_KEY) throw new HttpError(500, "MIDTRANS_SERVER_KEY belum diatur");
+  if (!AES_KEY) throw new HttpError(500, "AES_KEY belum diatur (enkripsi data pelanggan)");
   const user = await authUser(req);
   const uid = user.id;
   const body = parseBody(await req.json().catch(() => null));
@@ -283,7 +311,7 @@ async function handle(req: Request) {
       unitPrice,
       discount,
       quantity: it.quantity,
-      note: it.note?.trim() ? it.note.trim().slice(0, 300) : null,
+      note: it.note?.trim() ? it.note.trim().slice(0, 1000) : null, // catatan terenkripsi AES dari aplikasi (enc:v1:...) lebih panjang dari teks aslinya
       chosen,
     };
   });
@@ -370,10 +398,11 @@ async function handle(req: Request) {
     }
 
     // Data pribadi pemesan, terpisah dari customer_order supaya tidak ikut terbaca staf/antrean.
+    // Nama & WA disimpan terenkripsi AES. Midtrans tetap menerima data asli (variabel customer tidak diubah).
     const custIns = await admin.from("private_customer").insert({
       order_id: orderId,
-      name: customer.name,
-      phone_e164: customer.phoneE164,
+      name: await encryptPersonal(customer.name),
+      phone_e164: await encryptPersonal(customer.phoneE164),
       // Wajib true (CHECK private_customer_transaction_consent_check); sudah divalidasi lewat consent_wa.
       transaction_consent: true,
       consented_at: new Date().toISOString(),

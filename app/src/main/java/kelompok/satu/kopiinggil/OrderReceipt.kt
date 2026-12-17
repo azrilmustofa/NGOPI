@@ -15,7 +15,7 @@ data class ReceiptLine(
     val name: String,
     val quantity: Int,
     @SerialName("line_total_rp") val lineTotalRp: Int,
-    val note: String = "",
+    @Serializable(with = EncryptedNoteSerializer::class) val note: String = "",
     val options: List<String> = emptyList(),
 )
 
@@ -30,8 +30,8 @@ data class OrderReceipt(
     @SerialName("tax_rp") val taxRp: Int,
     @SerialName("service_charge_rp") val serviceChargeRp: Int,
     @SerialName("paid_at") val paidAt: String? = null,
-    @SerialName("customer_name") val customerName: String,
-    @SerialName("phone_e164") val phoneE164: String,
+    @Serializable(with = EncryptedPersonalSerializer::class) @SerialName("customer_name") val customerName: String,
+    @Serializable(with = EncryptedPersonalSerializer::class) @SerialName("phone_e164") val phoneE164: String,
     val items: List<ReceiptLine>,
     @SerialName("last_attempt_at") val lastAttemptAt: String? = null,
     @SerialName("last_attempt_status") val lastAttemptStatus: String? = null,

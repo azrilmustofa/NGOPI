@@ -6,11 +6,16 @@ import android.os.Bundle
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
+import coil.load
+import coil.transform.CircleCropTransformation
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -33,6 +38,12 @@ class ProfilFragment : Fragment(R.layout.fragment_profil) {
     private lateinit var llEditActions: View
 
     private var editingName = false
+    private var uploadingPhoto = false
+
+    // Pilih foto dari galeri (Photo Picker, tanpa izin penyimpanan) lalu unggah ke Supabase Storage.
+    private val pickPhoto = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) uploadPhoto(uri)
+    }
     private var editingPhone = false
 
     private val isStaffProfile: Boolean
@@ -51,7 +62,7 @@ class ProfilFragment : Fragment(R.layout.fragment_profil) {
         llEditActions = view.findViewById(R.id.llEditActions)
 
         if (isStaffProfile) {
-            listOf(R.id.layoutFieldPhone, R.id.rowHelpCenter, R.id.rowTerms).forEach { id ->
+            listOf(R.id.layoutFieldPhone, R.id.rowHelpCenter, R.id.rowTerms, R.id.rowCafeLocation, R.id.rowAiBarista).forEach { id ->
                 view.findViewById<View>(id).visibility = View.GONE
             }
         }
@@ -66,6 +77,13 @@ class ProfilFragment : Fragment(R.layout.fragment_profil) {
             if (editingPhone) cancelEdit(phone = true) else startEdit(etPhone, phone = true)
         }
         btnSave.setOnClickListener { saveProfile() }
+        listOf(R.id.btnChangePhoto, R.id.btnAvatarBadge, R.id.layoutAvatarCircle).forEach { id ->
+            view.findViewById<View>(id).setOnClickListener {
+                if (!uploadingPhoto) {
+                    pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+            }
+        }
         view.findViewById<View>(R.id.btnCancelEdit).setOnClickListener { cancelEdit(name = true, phone = true) }
 
         view.findViewById<View>(R.id.rowEditPassword).setOnClickListener {
@@ -76,6 +94,13 @@ class ProfilFragment : Fragment(R.layout.fragment_profil) {
             startActivity(Intent(requireContext(), BantuanActivity::class.java).apply {
                 putExtra(BantuanActivity.EXTRA_TABLE_ID, CartManager.tableId)
             })
+        }
+
+        view.findViewById<View>(R.id.rowCafeLocation).setOnClickListener {
+            startActivity(Intent(requireContext(), LokasiKafeActivity::class.java))
+        }
+        view.findViewById<View>(R.id.rowAiBarista).setOnClickListener {
+            startActivity(Intent(requireContext(), AiBaristaActivity::class.java))
         }
 
         view.findViewById<View>(R.id.rowTerms).setOnClickListener {
@@ -122,7 +147,58 @@ class ProfilFragment : Fragment(R.layout.fragment_profil) {
         etEmail.setText(email)
 
         view?.findViewById<TextView>(R.id.tvAvatarInitials)?.text = initialsOf(name)
+        showAvatar(ProfilePhoto.avatarUrl(metadata))
         setEditable(name = false, phone = false)
+    }
+
+    private fun showAvatar(url: String?) {
+        val photo = view?.findViewById<ImageView>(R.id.ivAvatarPhoto) ?: return
+        val initials = view?.findViewById<View>(R.id.tvAvatarInitials)
+        // INVISIBLE (bukan GONE): Coil menunggu ukuran view; view GONE berukuran 0 sehingga foto tak pernah dimuat.
+        if (url.isNullOrBlank()) {
+            photo.visibility = View.INVISIBLE
+            initials?.visibility = View.VISIBLE
+            return
+        }
+        photo.load(url) {
+            crossfade(true)
+            size(AVATAR_SIZE_PX)
+            transformations(CircleCropTransformation())
+            listener(
+                onSuccess = { _, _ ->
+                    photo.visibility = View.VISIBLE
+                    initials?.visibility = View.INVISIBLE
+                },
+                onError = { _, result ->
+                    android.util.Log.w("ProfilFragment", "Foto profil gagal dimuat", result.throwable)
+                    photo.visibility = View.INVISIBLE
+                    initials?.visibility = View.VISIBLE
+                },
+            )
+        }
+    }
+
+    private fun uploadPhoto(uri: android.net.Uri) {
+        val progress = view?.findViewById<View>(R.id.pbAvatarUpload)
+        uploadingPhoto = true
+        progress?.visibility = View.VISIBLE
+        Toast.makeText(requireContext(), R.string.profile_photo_uploading, Toast.LENGTH_SHORT).show()
+        viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val url = ProfilePhoto.upload(requireContext(), uri)
+                showAvatar(url)
+                Toast.makeText(requireContext(), R.string.profile_photo_saved, Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(
+                    requireContext(),
+                    e.toUserMessage(requireContext(), R.string.err_profile_photo_failed),
+                    Toast.LENGTH_LONG,
+                ).show()
+            } finally {
+                uploadingPhoto = false
+                progress?.visibility = View.GONE
+            }
+        }
     }
 
     private fun startEdit(field: EditText, name: Boolean = false, phone: Boolean = false) {
@@ -227,6 +303,8 @@ class ProfilFragment : Fragment(R.layout.fragment_profil) {
         if (!editable) error = null
     }
 }
+
+private const val AVATAR_SIZE_PX = 256
 
 internal fun profileDisplayName(metadata: JsonObject?, email: String): String =
     metadata?.get("full_name")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }

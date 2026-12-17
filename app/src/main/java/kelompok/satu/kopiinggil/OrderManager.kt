@@ -122,7 +122,7 @@ data class CashierPaymentCheck(
 private data class ItemParam(
     @SerialName("menu_item_id") val menuItemId: String,
     val quantity: Int,
-    val note: String,
+    @Serializable(with = EncryptedNoteSerializer::class) val note: String,
     @SerialName("option_ids") val optionIds: List<String>,
 )
 
@@ -215,7 +215,7 @@ private data class OrderItemDto(
     @SerialName("name_snapshot") val nameSnapshot: String = "",
     @SerialName("unit_price_rp") val unitPrice: Int = 0,
     val quantity: Int = 1,
-    val note: String? = null,
+    @Serializable(with = EncryptedNoteSerializer::class) val note: String? = null,
     @SerialName("line_total_rp") val lineTotal: Int = 0,
 )
 

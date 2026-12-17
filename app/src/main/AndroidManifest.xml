@@ -3,7 +3,13 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- CameraX: pemindai QR meja -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- OpenStreetMaps: posisi pelanggan untuk rute ke kafe -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- Mendeteksi koneksi tersambung lagi supaya status pesanan langsung diperbarui -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
@@ -96,9 +102,16 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
         <activity
-            android:name="com.journeyapps.barcodescanner.CaptureActivity"
-            android:screenOrientation="fullSensor"
-            tools:replace="android:screenOrientation" />
+            android:name=".LokasiKafeActivity"
+            android:exported="false" />
+        <activity
+            android:name=".AiBaristaActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".QrScannerActivity"
+            android:exported="false"
+            android:theme="@style/Theme.KopiInggil" />
     </application>
 
 </manifest>

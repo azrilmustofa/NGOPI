@@ -41,8 +41,8 @@ private data class StaffOrderDetailDto(
 @Serializable
 private data class StaffCustomerDto(
     @SerialName("order_id") val orderId: String = "",
-    val name: String = "",
-    @SerialName("phone_e164") val phoneE164: String = "",
+    @Serializable(with = EncryptedPersonalSerializer::class) val name: String = "",
+    @Serializable(with = EncryptedPersonalSerializer::class) @SerialName("phone_e164") val phoneE164: String = "",
 )
 
 @Serializable
@@ -52,7 +52,7 @@ private data class StaffOrderItemDetailDto(
     @SerialName("name_snapshot") val nameSnapshot: String = "",
     val quantity: Int = 1,
     @SerialName("line_total_rp") val lineTotalRp: Int = 0,
-    val note: String? = null,
+    @Serializable(with = EncryptedNoteSerializer::class) val note: String? = null,
 )
 
 @Serializable

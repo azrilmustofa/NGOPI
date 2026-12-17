@@ -41,6 +41,9 @@ class HomeActivity : AppCompatActivity() {
             showTab(TAG_MENU)
         }
 
+        // Pemicu pop-up promo Firebase In-App Messaging saat pelanggan membuka menu.
+        if (savedInstanceState == null && !assistedMode) InAppMessages.trigger(InAppMessages.EVENT_OPEN_MENU)
+
         val bottomNav = findViewById<BottomNavigationView>(R.id.bottomNav)
         if (assistedMode) {
             findViewById<View>(R.id.assistedCashierHeader).visibility = View.VISIBLE

@@ -19,8 +19,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
 import io.github.jan.supabase.postgrest.postgrest
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
@@ -48,8 +46,8 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private val scanLauncher = registerForActivityResult(ScanContract()) { result ->
-        val content = result.contents ?: return@registerForActivityResult
+    private val scanLauncher = registerForActivityResult(QrScannerActivity.Contract()) { result ->
+        val content = result ?: return@registerForActivityResult
         showLoading()
         lifecycleScope.launch {
             // Gagal memeriksa (koneksi/server) berbeda dengan QR tidak berlaku: jangan tampilkan layar QR tidak berlaku.
@@ -94,6 +92,7 @@ class MainActivity : AppCompatActivity() {
             insets
         }
         initializePushNotifications()
+        InAppMessages.logInstallationId()
 
         supportFragmentManager.setFragmentResultListener(InvalidQrFragment.RESULT_KEY, this) { _, _ -> startScan() }
 
@@ -136,13 +135,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startScan() {
-        scanLauncher.launch(
-            ScanOptions()
-                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                .setPrompt(getString(R.string.scan_prompt))
-                .setBeepEnabled(false)
-                .setOrientationLocked(false)
-        )
+        // Pemindai QR berbasis CameraX (QrScannerActivity)
+        scanLauncher.launch(Unit)
     }
 
     // null = QR tidak cocok dengan meja mana pun (layar QR tidak berlaku). Error koneksi/server dilempar ke pemanggil.
